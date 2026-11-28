@@ -83,6 +83,12 @@ KeyValues g_selectedKeyValues;
 KeyValues g_selectedDefaultKeyValues;
 }
 
+/// \brief The entity class default of \p key for the selected entities, or "" if their classes declare none.
+const char* SelectedEntity_getDefaultValueForKey( const char* key ) {
+	const KeyValues::const_iterator i = g_selectedDefaultKeyValues.find( key );
+	return i != g_selectedDefaultKeyValues.end() ? ( *i ).second.c_str() : "";
+}
+
 const char* SelectedEntity_getValueForKey( const char* key ){
 	{
 		KeyValues::const_iterator i = g_selectedKeyValues.find( key );
@@ -170,7 +176,9 @@ public:
 		delete this;
 	}
 	void apply(){
-		Scene_EntitySetKeyValue_Selected_Undoable( m_key.c_str(), m_check->isChecked() ? "1" : "" );
+		// an erased key reads as the entity class default, so unchecking a key that defaults to on must write 0
+		const char* off = atoi( SelectedEntity_getDefaultValueForKey( m_key.c_str() ) ) != 0 ? "0" : "";
+		Scene_EntitySetKeyValue_Selected_Undoable( m_key.c_str(), m_check->isChecked() ? "1" : off );
 	}
 	typedef MemberCaller<BooleanAttribute, void(), &BooleanAttribute::apply> ApplyCaller;
 
