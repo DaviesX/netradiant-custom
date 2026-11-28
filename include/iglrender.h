@@ -40,6 +40,15 @@ public:
 	/// renderer's shadow description for it (see ShaderCache_shadowsFor in renderstate.cpp).
 	virtual void setLightParams( const Vector3& viewer, const Matrix4& localToWorld, const RendererLight& light ){
 	}
+	/// \brief The same, with \p params already read from \p light, so a run of passes of one light reads them once.
+	virtual void setLightParams( const Vector3& viewer, const Matrix4& localToWorld, const RendererLight& light, const RendererLightParams& params ) {
+		setLightParams( viewer, localToWorld, light );
+	}
+	/// \brief True for a program whose light passes may be drawn grouped by light (any order gives the same image) and
+	/// whose light uniforms are cached between passes; the renderer then sorts the passes of a state by light.
+	virtual bool lightMajor() const {
+		return false;
+	}
 };
 
 class OpenGLFogState

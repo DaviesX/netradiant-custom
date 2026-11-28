@@ -21,6 +21,8 @@
 
 #pragma once
 
+#include <cstddef>
+
 void ShaderCache_setBumpEnabled( bool enabled );
 void ShaderCache_extensionsInitialised();
 
@@ -64,3 +66,16 @@ void ShaderCache_releaseShadows();
 /// \brief Binds the area lights' LTC tables (gl/ltc_ggx.bin) on texture unit 7 for the frame. Called from the camera
 /// in lighting draw mode while the PBR lighting preview is active, whatever the shadow preference. No-op otherwise.
 void ShaderCache_bindLightingTables();
+
+/// \brief The renderer's counters for the last frame drawn (since Renderer_ResetStats), for the camera benchmark.
+/// shadowRegions counts the shadow update of that frame, which runs before the reset. pbrLighting is true when the frame
+/// drew in PBR lighting mode; the light counters are meaningful only then.
+struct RendererCounts
+{
+	std::size_t prims;
+	std::size_t lightDraws;
+	std::size_t lightUploads;
+	std::size_t shadowRegions;
+	bool pbrLighting;
+};
+void Renderer_GetCounts( RendererCounts& counts );
