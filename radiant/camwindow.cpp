@@ -70,6 +70,8 @@
 #include <QImage>
 #include <QTimer>
 #include <cstdlib>
+#include <algorithm>
+#include <vector>
 
 #include <QApplication>
 
@@ -1664,6 +1666,15 @@ public:
 		glwidget_context_destroyed();
 	}
 
+	/// The camera benchmark's frame: draws the view now and waits for the GPU. QOpenGLWidget::repaint() does not paint
+	/// synchronously on every platform, so this makes the context current and calls paintGL itself.
+	void drawSynchronously() {
+		makeCurrent();
+		m_camwnd.m_drawRequired = true;
+		paintGL();
+		gl().glFinish();
+	}
+
 protected:
 	void initializeGL() override
 	{
@@ -1745,6 +1756,11 @@ protected:
 		else
 		{
 			globalErrorStream() << "Camera screenshot could not be saved to " << path << '\n';
+		}
+		// with NETRADIANT_CAMERA_BENCHMARK=1 as well, Misc > Benchmark runs once from this view; it repaints, so not from inside paintGL
+		const char* benchmark = getenv( "NETRADIANT_CAMERA_BENCHMARK" );
+		if ( benchmark != 0 && string_equal( benchmark, "1" ) ) {
+			QTimer::singleShot( 0, []() { GlobalCamera_Benchmark(); } );
 		}
 	}
 
@@ -2419,18 +2435,72 @@ void CamWnd::draw(){
 	m_drawing = false;
 }
 
+/// Misc > Benchmark (camera-benchmark spec): one untimed settling frame, then frame 0 at the current view and frames 1-100
+/// at 3.6 degree yaw steps, each drawn synchronously and timed until the GPU has finished it.
 void CamWnd::BenchMark(){
-	Timer timer;
-	timer.start();
-	for ( int i = 0; i < 100; ++i )
-	{
-		Vector3 angles;
-		angles[CAMERA_ROLL] = 0;
-		angles[CAMERA_PITCH] = 0;
-		angles[CAMERA_YAW] = i * ( 360.0 / 100.0 );
-		Camera_setAngles( *this, angles );
+	CamGLWidget* widget = static_cast<CamGLWidget*>( m_gl_widget );
+	if ( !Map_Valid( g_map ) || !widget->isVisible() ) {
+		globalWarningStream() << "Benchmark: no map, or the camera view is hidden\n";
+		return;
 	}
-	globalOutputStream() << timer.elapsed_msec() << " milliseconds\n";
+	const Vector3 angles = m_Camera.angles;
+	const int c_frames = 101;
+	std::vector<double> times( c_frames );
+	std::vector<RendererCounts> counts( c_frames );
+
+	// draws the view at the camera's current angles: the angles are set directly, bypassing Camera_setAngles' deferred draw
+	const auto frame = [&]( float yaw, RendererCounts* frameCounts ) -> double {
+		m_Camera.angles = angles;
+		m_Camera.angles[CAMERA_YAW] = yaw;
+		Camera_updateModelview( m_Camera );
+		Timer timer;
+		widget->drawSynchronously();
+		const double seconds = timer.elapsed_sec();
+		if ( frameCounts != 0 ) {
+			Renderer_GetCounts( *frameCounts );
+		}
+		return seconds;
+	};
+
+	frame( angles[CAMERA_YAW], 0 ); // settle: stale shadows and lazily evaluated state do not land in frame 0
+	for ( int i = 0; i < c_frames; ++i ) {
+		times[i] = frame( angles[CAMERA_YAW] + i * ( 360.f / 100.f ), &counts[i] ) * 1000.0;
+	}
+
+	Camera_setAngles( *this, angles ); // restores the view and queues one normal redraw
+
+	std::vector<double> sweep( times.begin() + 1, times.end() );
+	std::sort( sweep.begin(), sweep.end() );
+	double sum = 0;
+	for ( double t : sweep )
+		sum += t;
+	const auto percentile = [&]( double p ) {
+		return sweep[std::min( sweep.size() - 1, std::size_t( p * ( sweep.size() - 1 ) + 0.5 ) )];
+	};
+	const auto mean = [&]( std::size_t RendererCounts::* field ) {
+		double total = 0;
+		for ( int i = 1; i < c_frames; ++i )
+			total += double( counts[i].*field );
+		return total / ( c_frames - 1 );
+	};
+	const char* modes[] = { "wireframe", "flatshade", "textured", "textured+wire", "lighting" };
+	const int mode = m_Camera.draw_mode;
+
+	StringOutputStream report( 512 );
+	report << "Benchmark: " << Map_Name( g_map ) << ", " << ( mode >= 0 && mode < camera_draw_mode_count ? modes[mode] : "?" )
+		   << ", " << c_frames << " frames from origin " << m_Camera.origin << ", angles " << angles << '\n';
+	report << "  frame 0: " << times[0] << " ms\n";
+	const std::size_t middle = sweep.size() / 2;
+	const double median = ( sweep.size() % 2 != 0 ) ? sweep[middle] : ( sweep[middle - 1] + sweep[middle] ) / 2;
+	report << "  frames 1-100: mean " << sum / sweep.size() << " ms, median " << median << " ms, p95 " << percentile( 0.95 )
+		   << " ms, max " << sweep.back() << " ms\n";
+	report << "  draws: frame 0 " << counts[0].prims << ", sweep mean " << mean( &RendererCounts::prims ) << '\n';
+	if ( counts[0].pbrLighting ) {
+		report << "  light-pass draws: frame 0 " << counts[0].lightDraws << ", sweep mean " << mean( &RendererCounts::lightDraws ) << '\n';
+		report << "  light uploads: frame 0 " << counts[0].lightUploads << ", sweep mean " << mean( &RendererCounts::lightUploads ) << '\n';
+		report << "  shadow regions: frame 0 " << counts[0].shadowRegions << ", sweep mean " << mean( &RendererCounts::shadowRegions ) << '\n';
+	}
+	globalOutputStream() << report;
 }
 
 

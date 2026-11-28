@@ -654,6 +654,24 @@ first additive stage's image and its colour is that stage's `rgbGen const` (whit
 the stage the lightmap multiplies. Sources: `gl/pbr_vp.glsl`, `gl/pbr_fp.glsl`, `gl/pbr_base_vp.glsl`,
 `gl/pbr_base_fp.glsl`.
 
+Within each material the light passes are drawn grouped by light, not face by face, and the light's uniforms are
+uploaded once per run of one light and one transform (openspec change `lighting-preview-perf`). Additive passes
+commute, so the image equals face-by-face order up to the half-float rounding of a different summation order, within
+1 in each 8-bit channel. With "Show stats" on in lighting mode, the camera's stats line ends with three extra fields
+for the frame shown:
+
+- `lights:` the light-pass draws, one per surface per light reaching it;
+- `uploads:` how many times light parameters were uploaded; far below `lights:`, because a run of passes of one light
+  shares an upload;
+- `shadow:` the shadow regions rendered: 3 per sun cascade refit plus 1 per spot or area tile, 0 when the shadow
+  maps were reused.
+
+`Misc > Benchmark` renders the camera synchronously from the current view: one untimed settling frame, frame 0 at
+the view, then frames 1-100 at 3.6° yaw steps, keeping position, pitch and roll. It prints frame 0's time, the mean,
+median, 95th percentile and maximum of frames 1-100, and in lighting mode the same counts. For scripted runs,
+`NETRADIANT_CAMERA_SCREENSHOT=<file.png>` with `NETRADIANT_CAMERA_BENCHMARK=1` runs it once after the screenshot,
+from the view `NETRADIANT_CAMERA_ORIGIN` and `NETRADIANT_CAMERA_ANGLES` set.
+
 The preview lights exactly the lightmapped, non-blended shaders that are not sky, fog or `nolightmap`, whether or not
 they declare `qer_pbr_*`; a shader without PBR keywords renders as a fully rough dielectric. Area lights are shaded as
 in "Area shading" above, with Lambert diffuse instead of Disney.
@@ -784,7 +802,11 @@ The editor's caster rule, which the SH baker follows:
 
 Shadow maps persist between frames. The spot atlas is regenerated when the scene graph changes or any light is
 attached, detached or edited; the sun cascades are regenerated for those and also whenever the camera moves,
-because they are fitted to its frustum. A static scene viewed from a static camera costs sampling only.
+because they are fitted to its frustum. A static scene viewed from a static camera costs sampling only. While more
+shadow-casting spot and area lights exist than the atlas holds, the spot atlas is also regenerated when a camera move
+changes which lights are the 16 nearest (equal distances ranked in a fixed order). That set depends on the camera's
+position only, so rotating the camera never regenerates the spot atlas, and moving it regenerates the atlas only on
+the frames where a light enters or leaves the 16 (openspec change `lighting-preview-perf`).
 
 If the context reports fewer than seven texture image units, or the depth-texture framebuffers cannot be created,
 lighting mode renders unshadowed and warns once in the console. Shadow-casting area lights share the spot atlas

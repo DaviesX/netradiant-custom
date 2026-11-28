@@ -1165,9 +1165,7 @@ void create_misc_menu( QMenuBar *menubar ){
 	QMenu *menu = menubar->addMenu( "M&isc" );
 
 	menu->setTearOffEnabled( g_Layout_enableDetachableMenus.m_value );
-#if 0
 	create_menu_item_with_mnemonic( menu, "&Benchmark", makeCallbackF( GlobalCamera_Benchmark ) );
-#endif
 	create_colours_menu( menu );
 
 	create_menu_item_with_mnemonic( menu, "Find Entity/Brush...", "FindBrush" );

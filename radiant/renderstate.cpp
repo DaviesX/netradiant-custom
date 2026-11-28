@@ -110,6 +110,14 @@ StringOutputStream g_renderer_stats;
 std::size_t g_count_prims;
 std::size_t g_count_states;
 std::size_t g_count_transforms;
+/// lighting-mode counters (lighting-preview-perf): light-pass draws and light parameter uploads, reset with the others
+std::size_t g_count_lightDraws;
+std::size_t g_count_lightUploads;
+/// shadow regions rendered: 3 per sun refit, 1 per spot or area tile. The shadow update runs before Renderer_ResetStats,
+/// so ShaderCache_updateShadows and ShaderCache_releaseShadows zero it instead.
+std::size_t g_count_shadowRegions;
+/// set by OpenGLShaderCache::render when it draws in PBR lighting mode, so only that frame's stats line gets the lighting fields
+bool g_stats_pbrLighting;
 Timer g_timer;
 
 inline void count_prim(){
@@ -128,17 +136,33 @@ void Renderer_ResetStats(){
 	g_count_prims = 0;
 	g_count_states = 0;
 	g_count_transforms = 0;
+	g_count_lightDraws = 0;
+	g_count_lightUploads = 0;
+	g_stats_pbrLighting = false; // the XY views share this line; only a PBR lighting frame sets it again
 	g_timer.start();
 }
 
 const char* Renderer_GetStats( int frame2frame ){
-	return g_renderer_stats(
-		"prims: ", g_count_prims,
-		" | states: ", g_count_states,
-		" | transforms: ", g_count_transforms,
-		" | msec: ", g_timer.elapsed_msec(),
-		" | f2f: ", frame2frame
-	);
+	g_renderer_stats.clear();
+	g_renderer_stats << "prims: " << g_count_prims
+					 << " | states: " << g_count_states
+					 << " | transforms: " << g_count_transforms
+					 << " | msec: " << g_timer.elapsed_msec()
+					 << " | f2f: " << frame2frame;
+	if ( g_stats_pbrLighting ) {
+		g_renderer_stats << " | lights: " << g_count_lightDraws
+						 << " | uploads: " << g_count_lightUploads
+						 << " | shadow: " << g_count_shadowRegions;
+	}
+	return g_renderer_stats.c_str();
+}
+
+void Renderer_GetCounts( RendererCounts& counts ) {
+	counts.prims = g_count_prims;
+	counts.lightDraws = g_count_lightDraws;
+	counts.lightUploads = g_count_lightUploads;
+	counts.shadowRegions = g_count_shadowRegions;
+	counts.pbrLighting = g_stats_pbrLighting;
 }
 
 
@@ -779,11 +803,23 @@ public:
 	GLint u_sun_cascade_splits;
 	GLint u_local_to_view_z;
 	GLint u_shadow_texel_size;
+	// The light and shadow uniforms above are written only by setLightParams and setShadowParams, which skip the upload
+	// when the (light, localToWorld) pair matches the previous one (lighting-preview-perf D2). Anything else that writes
+	// them must call resetUploadCache().
+	const RendererLight* m_uploadedLight;
+	Matrix4 m_uploadedTransform;
 
-	GLSLPBRProgram() : m_program( 0 ){
+	GLSLPBRProgram() : m_program( 0 ), m_uploadedLight( 0 ), m_uploadedTransform( g_matrix4_identity ) {
+	}
+
+	/// Forgets the last upload. Called at the start of every OpenGLShaderCache::render (the viewer and the shadow
+	/// assignments may have changed since) and when the program is created or destroyed.
+	void resetUploadCache() {
+		m_uploadedLight = 0;
 	}
 
 	void create(){
+		resetUploadCache();
 		m_program = gl().glCreateProgram();
 		{
 			StringOutputStream filename( 256 );
@@ -851,6 +887,7 @@ public:
 	void destroy(){
 		gl().glDeleteProgram( m_program );
 		m_program = 0;
+		resetUploadCache();
 	}
 
 	void enable() override {
@@ -885,19 +922,38 @@ public:
 	}
 
 	void setLightParams( const Vector3& viewer, const Matrix4& localToWorld, const RendererLight& light ) override {
-		const Vector3& colour = light.colour();
-		const RendererLightParams& params = light.params();
+		setLightParams( viewer, localToWorld, light, light.params() );
+	}
 
-		Matrix4 world2local( localToWorld );
-		matrix4_affine_invert( world2local );
+	void setLightParams( const Vector3& viewer, const Matrix4& localToWorld, const RendererLight& light, const RendererLightParams& params ) override {
+		// the uniforms depend only on the light, localToWorld, the viewer and the shadow assignment; the last two are
+		// fixed for a render call, which resets the cache
+		if ( m_uploadedLight == &light && matrix4_equal( m_uploadedTransform, localToWorld ) ) {
+			return;
+		}
+		m_uploadedLight = &light;
+		m_uploadedTransform = localToWorld;
+		++g_count_lightUploads;
+
+		const Vector3& colour = light.colour();
+		// every brush under Q3 is in world space; the identity skips the inverse, and multiplying by it is exact anyway
+		const bool identity = matrix4_equal( localToWorld, g_matrix4_identity );
 
 		Vector3 localLight( params.origin );
-		matrix4_transform_point( world2local, localLight );
-
 		Vector3 localViewer( viewer );
-		matrix4_transform_point( world2local, localViewer );
-
-		Vector3 localDirection( matrix4_transformed_direction( world2local, params.direction ) );
+		Vector3 localDirection( params.direction );
+		Vector3 localHalfRight( params.right );
+		Vector3 localHalfUp( params.up );
+		if ( !identity ) {
+			Matrix4 world2local( localToWorld );
+			matrix4_affine_invert( world2local );
+			matrix4_transform_point( world2local, localLight );
+			matrix4_transform_point( world2local, localViewer );
+			localDirection = matrix4_transformed_direction( world2local, params.direction );
+			// the rectangle's half-extent axes, not normalised: their length is the half width and half height
+			localHalfRight = matrix4_transformed_direction( world2local, params.right );
+			localHalfUp = matrix4_transformed_direction( world2local, params.up );
+		}
 		if ( vector3_length_squared( localDirection ) > 0 ) {
 			vector3_normalise( localDirection );
 		}
@@ -910,23 +966,21 @@ public:
 		gl().glUniform1f( u_light_radius, params.radius );
 		gl().glUniform1f( u_light_cos_inner, params.cosInner );
 		gl().glUniform1f( u_light_cos_outer, params.cosOuter );
-		gl().glUniform1i( u_light_type, params.type == RendererLightParams::eArea ? 4 : params.type == RendererLightParams::eSun ? 3 : params.type == RendererLightParams::eSpot ? 2 : 1 );
-
-		// the rectangle's half-extent axes, not normalised: their length is the half width and half height
-		const Vector3 localHalfRight( matrix4_transformed_direction( world2local, params.right ) );
-		const Vector3 localHalfUp( matrix4_transformed_direction( world2local, params.up ) );
+		gl().glUniform1i( u_light_type, params.type == RendererLightParams::eArea ? 4 : params.type == RendererLightParams::eSun ? 3
+		                                                                            : params.type == RendererLightParams::eSpot  ? 2
+		                                                                                                                         : 1 );
 		gl().glUniform3f( u_light_half_right, localHalfRight.x(), localHalfRight.y(), localHalfRight.z() );
 		gl().glUniform3f( u_light_half_up, localHalfUp.x(), localHalfUp.y(), localHalfUp.z() );
 
-		setShadowParams( localToWorld, light );
+		setShadowParams( localToWorld, identity, light, params );
 
 		GlobalOpenGL_debugAssertNoErrors();
 	}
 
-	/// Shading is in object space, so the light space matrices are composed per renderable here rather than
-	/// being uploaded once per light.
-	void setShadowParams( const Matrix4& localToWorld, const RendererLight& light ){
-		const ShadowAssignment* shadow = light.params().castsShadows ? ShaderCache_shadowsFor( light ) : 0;
+	/// Shading is in object space, so the light space matrices are composed per transform here rather than being
+	/// uploaded once per light.
+	void setShadowParams( const Matrix4& localToWorld, bool identity, const RendererLight& light, const RendererLightParams& params ) {
+		const ShadowAssignment* shadow = params.castsShadows ? ShaderCache_shadowsFor( light ) : 0;
 		if ( shadow == 0 ) {
 			gl().glUniform1i( u_shadow_mode, 0 );
 			return;
@@ -934,7 +988,7 @@ public:
 
 		for ( std::size_t i = 0; i < shadow->cascades; ++i )
 		{
-			const Matrix4 localToShadow = matrix4_multiplied_by_matrix4( shadow->worldToShadow[i], localToWorld );
+			const Matrix4 localToShadow = identity ? shadow->worldToShadow[i] : matrix4_multiplied_by_matrix4( shadow->worldToShadow[i], localToWorld );
 			gl().glUniformMatrix4fv( u_local_to_shadow[i], 1, GL_FALSE, reinterpret_cast<const float*>( &localToShadow ) );
 			gl().glUniform4f( u_shadow_uv[i], shadow->uvScaleOffset[i].x(), shadow->uvScaleOffset[i].y(),
 			                  shadow->uvScaleOffset[i].z(), shadow->uvScaleOffset[i].w() );
@@ -942,7 +996,7 @@ public:
 
 		if ( shadow->sun ) {
 			// cascade selection needs view space depth: the third row of localToView dotted with the position
-			const Matrix4 localToView = matrix4_multiplied_by_matrix4( g_shadowCameraView, localToWorld );
+			const Matrix4 localToView = identity ? g_shadowCameraView : matrix4_multiplied_by_matrix4( g_shadowCameraView, localToWorld );
 			gl().glUniform4f( u_local_to_view_z, localToView[2], localToView[6], localToView[10], localToView[14] );
 			gl().glUniform3f( u_sun_cascade_splits, shadow->splits[0], shadow->splits[1], shadow->splits[2] );
 		}
@@ -1130,7 +1184,7 @@ void ShaderCache_createWhiteTexture(){
 
 /// \brief Per-material front for the shared PBR programs.
 /// The render loop enables a pass's program when the pass is reached; this sets the material's factors then.
-class GLSLPBRMaterialProgram : public GLProgram
+class GLSLPBRMaterialProgram final : public GLProgram
 {
 public:
 	enum EPass
@@ -1185,6 +1239,15 @@ public:
 		if ( m_pass == eLight ) {
 			g_pbrGLSL.setLightParams( viewer, localToWorld, light );
 		}
+	}
+	void setLightParams( const Vector3& viewer, const Matrix4& localToWorld, const RendererLight& light, const RendererLightParams& params ) override {
+		if ( m_pass == eLight ) {
+			g_pbrGLSL.setLightParams( viewer, localToWorld, light, params );
+		}
+	}
+	/// additive light passes commute, and g_pbrGLSL caches its light uniforms, so they are drawn grouped by light
+	bool lightMajor() const override {
+		return m_pass == eLight;
 	}
 };
 
@@ -1437,6 +1500,16 @@ void OpenGLState_constructDefault( OpenGLState& state ){
 
 /// \brief A container of Renderable references.
 /// May contain the same Renderable multiple times, with different transforms.
+/// \brief Dense indices for the attached lights, the key light-pass entries are sorted by (lighting-preview-perf D1):
+/// the attached lights in address order. Rebuilt at the start of a render after a light was attached or detached; it has
+/// its own flag because OpenGLShaderCache::m_lightsChanged is also set by every light edit and cleared lazily.
+std::vector<const RendererLight*> g_lightIndexTable;
+bool g_lightIndexDirty = true;
+
+/// Set to 1 to check that every flushed light-major bucket comes out grouped by light, and to print the time the sort
+/// takes in one frame (lighting-preview-perf task 2.1).
+#define LIGHT_SORT_DEBUG 0
+
 class OpenGLStateBucket
 {
 public:
@@ -1826,6 +1899,15 @@ public:
 
 		ASSERT_MESSAGE( realised(), "render states are not realised" );
 
+		if ( ( globalstate & RENDER_BUMP ) != 0 && lightingEnabled() && ShaderCache_pbrGame() ) {
+			g_stats_pbrLighting = true;
+		}
+		g_pbrGLSL.resetUploadCache();
+		if ( g_lightIndexDirty ) {
+			g_lightIndexDirty = false;
+			g_lightIndexTable.assign( m_lights.begin(), m_lights.end() ); // a std::set ordered by address
+		}
+
 		// global settings that are not set in renderstates
 		gl().glFrontFace( GL_CW );
 		gl().glCullFace( GL_BACK );
@@ -2033,11 +2115,13 @@ public:
 	void attach( RendererLight& light ) override {
 		const bool inserted = m_lights.insert( &light ).second;
 		ASSERT_MESSAGE( inserted, "light could not be attached" );
+		g_lightIndexDirty = true;
 		changed( light );
 	}
 	void detach( RendererLight& light ) override {
 		const bool erased = m_lights.erase( &light );
 		ASSERT_MESSAGE( erased, "light could not be detached" );
+		g_lightIndexDirty = true;
 		changed( light );
 	}
 	void changed( RendererLight& light ) override {
@@ -2298,6 +2382,7 @@ bool Shadow_createAtlas( GLuint& texture, GLuint& fbo ){
 }
 
 void ShaderCache_releaseShadows(){
+	g_count_shadowRegions = 0; // no shadow update this frame (also called each frame lighting mode runs without shadows)
 	if ( g_sunShadowFBO != 0 || g_spotShadowFBO != 0 ) {
 		QOpenGLExtraFunctions& ef = glExtra();
 		if ( g_sunShadowFBO != 0 ) {
@@ -2411,6 +2496,7 @@ void Shadow_generateSun( const ShadowCascadeCamera& camera, const RendererLight&
 		const GLint y = GLint( ( i / 2 ) * c_shadowCascadeSize );
 
 		Shadow_renderTile( cascades.projection[i], cascades.view, x, y, size );
+		++g_count_shadowRegions;
 
 		assignment.worldToShadow[i] = cascades.viewProjection[i];
 		assignment.uvScaleOffset[i] = Shadow_tileUV( x, y, size );
@@ -2439,6 +2525,7 @@ void Shadow_generateSpot( const RendererLight& light, std::size_t tile ){
 	const GLint y = GLint( ( tile / c_spotShadowTilesPerRow ) * c_spotShadowTileSize );
 
 	Shadow_renderTile( projection, view, x, y, size );
+	++g_count_shadowRegions;
 
 	ShadowAssignment& assignment = g_shadowAssignments[ &light ];
 	assignment.sun = false;
@@ -2448,16 +2535,53 @@ void Shadow_generateSpot( const RendererLight& light, std::size_t tile ){
 }
 
 /// \brief Orders casting spot and area lights by distance from the camera, so the ones that matter get the tiles.
+/// Equal distances are ordered by address, so the ranking, and the set of tile winners, is stable while the camera is still.
 struct SpotByDistance
 {
 	Vector3 m_viewer;
 	explicit SpotByDistance( const Vector3& viewer ) : m_viewer( viewer ){
 	}
 	bool operator()( const RendererLight* a, const RendererLight* b ) const {
-		return vector3_length_squared( a->params().origin - m_viewer )
-		     < vector3_length_squared( b->params().origin - m_viewer );
+		const float da = vector3_length_squared( a->params().origin - m_viewer );
+		const float db = vector3_length_squared( b->params().origin - m_viewer );
+		return da < db || ( da == db && std::less<const RendererLight*>()( a, b ) );
 	}
 };
+
+/// \brief The casting lights the shadow pass serves: the first casting light_sun (LightInstance reports every other
+/// sun as non-casting, because only the first in map order lights anything), and every casting spot and area light.
+/// Shared by Shadow_generate and the refit test in ShaderCache_updateShadows, so the two cannot disagree.
+void Shadow_castingLights( const RendererLight*& sunLight, std::vector<const RendererLight*>& spotLights ) {
+	sunLight = 0;
+	spotLights.clear();
+	for ( const RendererLight* light : g_ShaderCache->m_lights ) {
+		const RendererLightParams& params = light->params();
+		if ( !params.castsShadows ) {
+			continue;
+		}
+		if ( params.type == RendererLightParams::eSun ) {
+			if ( sunLight == 0 ) {
+				sunLight = light;
+			}
+		}
+		else if ( params.type == RendererLightParams::eSpot || params.type == RendererLightParams::eArea ) {
+			// area lights with _frustum > 0 share the spot atlas and its nearest-to-camera assignment
+			spotLights.push_back( light );
+		}
+	}
+}
+
+/// \brief While more casting spot and area lights exist than the atlas holds: the lights holding a tile, in address
+/// order. Replaced by every spot refit and empty when the atlas is not oversubscribed (lighting-preview-perf D5).
+std::vector<const RendererLight*> g_spotShadowWinners;
+
+/// \brief Sorts \p spotLights nearest to \p viewer first and returns, in address order, the ones that get a tile.
+std::vector<const RendererLight*> Shadow_rankSpots( std::vector<const RendererLight*>& spotLights, const Vector3& viewer ) {
+	std::sort( spotLights.begin(), spotLights.end(), SpotByDistance( viewer ) );
+	std::vector<const RendererLight*> winners( spotLights.begin(), spotLights.begin() + std::min( spotLights.size(), c_spotShadowTileCount ) );
+	std::sort( winners.begin(), winners.end(), std::less<const RendererLight*>() );
+	return winners;
+}
 
 /// \brief Sets up the depth-only state shared by every tile, renders what is stale, and restores the target.
 void Shadow_generate( const ShadowCascadeCamera& camera, bool sun, bool spots ){
@@ -2505,26 +2629,9 @@ void Shadow_generate( const ShadowCascadeCamera& camera, bool sun, bool spots ){
 		}
 	}
 
-	// the sun is the first casting light_sun; LightInstance reports every other sun as non-casting, because
-	// only the first in map order lights anything
-	const RendererLight* sunLight = 0;
+	const RendererLight* sunLight;
 	std::vector<const RendererLight*> spotLights;
-	for ( const RendererLight* light : g_ShaderCache->m_lights )
-	{
-		const RendererLightParams& params = light->params();
-		if ( !params.castsShadows ) {
-			continue;
-		}
-		if ( params.type == RendererLightParams::eSun ) {
-			if ( sunLight == 0 ) {
-				sunLight = light;
-			}
-		}
-		else if ( params.type == RendererLightParams::eSpot || params.type == RendererLightParams::eArea ) {
-			// area lights with _frustum > 0 share the spot atlas and its nearest-to-camera assignment
-			spotLights.push_back( light );
-		}
-	}
+	Shadow_castingLights( sunLight, spotLights );
 
 	if ( sun && sunLight != 0 ) {
 		Shadow_generateSun( camera, *sunLight );
@@ -2532,10 +2639,18 @@ void Shadow_generate( const ShadowCascadeCamera& camera, bool sun, bool spots ){
 
 	if ( spots ) {
 		g_spotShadowOversubscribed = spotLights.size() > c_spotShadowTileCount;
+		// every spot refit replaces the stored winners, so a light re-created at a freed address is never taken for one
+		// that already holds a tile; both also set g_shadowLightsDirty, which makes the refit stale
+		std::vector<const RendererLight*> winners = Shadow_rankSpots( spotLights, camera.origin );
+		if ( g_spotShadowOversubscribed ) {
+			g_spotShadowWinners.swap( winners );
+		}
+		else {
+			g_spotShadowWinners.clear();
+		}
 	}
 
 	if ( spots && !spotLights.empty() ) {
-		std::sort( spotLights.begin(), spotLights.end(), SpotByDistance( camera.origin ) );
 
 		ef.glBindFramebuffer( GL_FRAMEBUFFER, g_spotShadowFBO );
 		gl().glViewport( 0, 0, GLsizei( c_shadowAtlasSize ), GLsizei( c_shadowAtlasSize ) );
@@ -2591,6 +2706,7 @@ inline bool Shadow_cameraMoved( const ShadowCascadeCamera& camera ){
 }
 
 void ShaderCache_updateShadows( const ShadowCascadeCamera& camera, const Matrix4& cameraView ){
+	g_count_shadowRegions = 0;
 	if ( !ShaderCache_pbrGame() || !g_ShaderCache->lightingEnabled() || !Shadow_ensureAtlases() ) {
 		return;
 	}
@@ -2598,12 +2714,19 @@ void ShaderCache_updateShadows( const ShadowCascadeCamera& camera, const Matrix4
 	g_shadowCameraView = cameraView;
 
 	// editing the scene or any light invalidates both atlases; moving the camera refits the cascades, which are
-	// fitted to the camera frustum. Spot tiles are camera independent while every casting spot gets one, but as
-	// soon as the atlas is oversubscribed the winners are "the nearest to the camera", so moving it re-sorts.
+	// fitted to the camera frustum. Spot tiles are camera independent while every casting spot gets one. Once the atlas
+	// is oversubscribed the winners are "the nearest to the camera", so a move re-renders the spots only when it
+	// changes that set, which depends on the camera's position alone: rotating never does (lighting-preview-perf D5).
 	const bool moved = Shadow_cameraMoved( camera );
 	const bool stale = g_shadowGeometryDirty || g_shadowLightsDirty;
 	const bool refitSun = stale || moved;
-	const bool refitSpots = stale || ( moved && g_spotShadowOversubscribed );
+	bool refitSpots = stale;
+	if ( !stale && moved && g_spotShadowOversubscribed ) {
+		const RendererLight* sunLight;
+		std::vector<const RendererLight*> spotLights;
+		Shadow_castingLights( sunLight, spotLights );
+		refitSpots = Shadow_rankSpots( spotLights, camera.origin ) != g_spotShadowWinners;
+	}
 	if ( refitSun || refitSpots ) {
 		// cleared before the traversal, not after: generating walks the scene graph and can itself signal a
 		// change, and clearing afterwards would swallow it and leave the atlases stale until the next edit
@@ -3064,6 +3187,38 @@ void OpenGLState_apply( const OpenGLState& self, OpenGLState& current, unsigned 
 	GlobalOpenGL_debugAssertNoErrors();
 }
 
+/// \brief Orders a light-major state's entries by light (lighting-preview-perf D1): fills \p order with the entry
+/// indices, grouped by the light's index in g_lightIndexTable and in collection order within a light (a stable counting
+/// sort, O(n)). An entry whose light is missing from the table, which should not happen, goes last in collection order.
+void Renderables_sortByLight( const OpenGLStateBucket::Renderables& renderables, std::vector<std::uint32_t>& order ) {
+	static std::vector<std::uint32_t> keys;
+	static std::vector<std::uint32_t> starts;
+	const std::size_t lights = g_lightIndexTable.size();
+	keys.resize( renderables.size() );
+	starts.assign( lights + 2, 0 );
+	bool missed = false;
+	for ( std::size_t i = 0; i < renderables.size(); ++i ) {
+		const RendererLight* light = renderables[i].m_light;
+		const auto found = std::lower_bound( g_lightIndexTable.begin(), g_lightIndexTable.end(), light );
+		std::uint32_t key = std::uint32_t( lights ); // misses last
+		if ( found != g_lightIndexTable.end() && *found == light ) {
+			key = std::uint32_t( found - g_lightIndexTable.begin() );
+		}
+		else {
+			missed = true;
+		}
+		keys[i] = key;
+		++starts[key + 1];
+	}
+	ASSERT_MESSAGE( !missed, "light-pass entry whose light is not attached" );
+	static_cast<void>( missed ); // unused when assertions are compiled out
+	for ( std::size_t k = 1; k < starts.size(); ++k )
+		starts[k] += starts[k - 1];
+	order.resize( renderables.size() );
+	for ( std::size_t i = 0; i < renderables.size(); ++i )
+		order[starts[keys[i]]++] = std::uint32_t( i );
+}
+
 void Renderables_flush( OpenGLStateBucket::Renderables& renderables, OpenGLState& current, unsigned int globalstate, const Vector3& viewer ){
 	const Matrix4* transform = 0;
 	gl().glPushMatrix();
@@ -3072,8 +3227,48 @@ void Renderables_flush( OpenGLStateBucket::Renderables& renderables, OpenGLState
 		current.m_program->setParameters( viewer, g_matrix4_identity, g_vector3_identity, g_vector3_identity, g_matrix4_identity );
 	}
 
-	for ( const auto& rend : renderables )
-	{
+	// light passes of a light-major program are drawn grouped by light, so its cached light uniforms are uploaded once
+	// per run of a light and transform rather than once per entry
+	static std::vector<std::uint32_t> order;
+	const bool lightMajor = current.m_program != 0 && current.m_program->lightMajor() && renderables.size() > 1;
+	if ( lightMajor ) {
+#if LIGHT_SORT_DEBUG
+		static double s_sortSeconds = 0;
+		static std::size_t s_sortEntries = 0;
+		Timer sortTimer;
+#endif
+		Renderables_sortByLight( renderables, order );
+#if LIGHT_SORT_DEBUG
+		s_sortSeconds += sortTimer.elapsed_sec();
+		s_sortEntries += renderables.size();
+		{ // grouped: once a light's run ends, the light never appears again in this bucket
+			std::set<const RendererLight*> finished;
+			const RendererLight* last = 0;
+			for ( std::uint32_t i : order ) {
+				const RendererLight* light = renderables[i].m_light;
+				if ( light != last ) {
+					if ( last != 0 ) {
+						finished.insert( last );
+					}
+					if ( finished.count( light ) != 0 ) {
+						globalErrorStream() << "LIGHT_SORT_DEBUG: light-major bucket not grouped by light\n";
+					}
+					last = light;
+				}
+			}
+		}
+		if ( s_sortEntries > 100000 ) {
+			globalOutputStream() << "LIGHT_SORT_DEBUG: sorted " << s_sortEntries << " light-pass entries in " << s_sortSeconds * 1000.0 << " ms\n";
+			s_sortSeconds = 0;
+			s_sortEntries = 0;
+		}
+#endif
+	}
+
+	const RendererLight* runLight = 0;
+	const RendererLightParams* runParams = 0;
+	for ( std::size_t entry = 0; entry < renderables.size(); ++entry ) {
+		const auto& rend = renderables[lightMajor ? order[entry] : entry];
 		//qglLoadMatrixf( i->m_transform );
 		if ( !transform || ( transform != rend.m_transform && !matrix4_affine_equal( *transform, *rend.m_transform ) ) ) {
 			count_transform();
@@ -3086,9 +3281,16 @@ void Renderables_flush( OpenGLStateBucket::Renderables& renderables, OpenGLState
 
 		count_prim();
 
-		if ( current.m_program != 0 && rend.m_light != 0 && rend.m_light->params().type != RendererLightParams::eDoom3 ) {
+		if ( rend.m_light != 0 && rend.m_light != runLight ) {
+			// read once per run of entries of one light (lighting-preview-perf D3)
+			runLight = rend.m_light;
+			runParams = &runLight->params();
+		}
+
+		if ( current.m_program != 0 && rend.m_light != 0 && runParams->type != RendererLightParams::eDoom3 ) {
 			// physical light: point, spot or sun
-			current.m_program->setLightParams( viewer, *rend.m_transform, *rend.m_light );
+			++g_count_lightDraws;
+			current.m_program->setLightParams( viewer, *rend.m_transform, *rend.m_light, *runParams );
 			debug_string( "set light params" );
 		}
 		else if ( current.m_program != 0 && rend.m_light != 0 ) {
