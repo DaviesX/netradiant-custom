@@ -140,15 +140,15 @@ def compile_map(args, mod_name, tmp, out):
     shutil.copytree(args.mod, mod, symlinks=False)
     # stale outputs of an editor compile would otherwise be packed
     maps = os.path.join(mod, "maps")
-    for ext in (".bsp", ".prt", ".srf", ".lin"):
+    for ext in (".bsp", ".prt", ".srf", ".lin", ".srfm"):
         if os.path.isfile(os.path.join(maps, args.map + ext)):
             os.remove(os.path.join(maps, args.map + ext))
-    # and a stale side file or -shdumpl0 dump would hide a light stage that wrote none
+    # and a stale side file, -shdumpl0 dump or editor mapping file would hide a light stage that wrote none
     lm_dir = os.path.join(maps, args.map)
     stale_dump = re.compile(re.escape(args.map) + r"_l0_\d+\.hdr")
     if os.path.isdir(lm_dir):
         for name in os.listdir(lm_dir):
-            if name.startswith("lm_") or name == args.map + ".shsf" or stale_dump.fullmatch(name):
+            if name.startswith("lm_") or name in (args.map + ".shsf", args.map + ".shem") or stale_dump.fullmatch(name):
                 os.remove(os.path.join(lm_dir, name))
     map_path = os.path.join(mod, "maps", args.map + ".map")
     common = ["-game", "quake3", "-fs_basepath", root, "-fs_homepath", os.path.join(root, "home"), "-fs_game", mod_name]
@@ -171,11 +171,15 @@ def compile_map(args, mod_name, tmp, out):
             return False, reasons, mod
     if not os.path.isfile(os.path.join(lm_dir, args.map + ".shsf")):
         return False, ["light: no side file at maps/%s/%s.shsf" % (args.map, args.map)], mod
+    # the editor-only mapping (q3map2-editor-mapping) is never packed, but a light stage that writes none is a regression
+    if not os.path.isfile(os.path.join(lm_dir, args.map + ".shem")):
+        return False, ["light: no editor mapping file at maps/%s/%s.shem" % (args.map, args.map)], mod
     return True, [], mod
 
 
 def pack(mod, mod_name, map_name, pk3):
-    """Packs only what the engine needs; everything else (.map, .prt, .srf, *.import, READMEs) stays out."""
+    """Packs only what the engine needs; everything else (.map, .prt, .srf, the editor-only .srfm and .shem,
+    *.import, READMEs) stays out."""
     entries = []
     def add(rel):
         if os.path.isfile(os.path.join(mod, rel)):

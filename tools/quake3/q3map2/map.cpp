@@ -970,6 +970,7 @@ static void ParseRawBrush( bool onlyLights ){
 	}
 
 	/* parse sides */
+	int mapSideNum = 0; /* editor mapping: the face's position as written */
 	while ( GetToken( true ) && !strEqual( token, "}" ) )
 	{
 		/* ttimo : bp: here we may have to jump over brush epairs (only used in editor) */
@@ -989,6 +990,7 @@ static void ParseRawBrush( bool onlyLights ){
 
 		/* add side */
 		side_t& side = buildBrush.sides.emplace_back();
+		side.mapSideNum = mapSideNum++;
 
 		/* read the three point plane definition */
 		DoubleVector3 planePoints[ 3 ];
@@ -1007,6 +1009,7 @@ static void ParseRawBrush( bool onlyLights ){
 		/* read shader name */
 		GetToken( false );
 		const String64 shader( "textures/", token );
+		side.mapShader = shader;
 
 		/* set default flags and values */
 		shaderInfo_t& si = onlyLights? *shaderInfo.begin()
@@ -1175,6 +1178,10 @@ static void ParseBrush( bool onlyLights, bool noCollapseGroups, entity_t& mapEnt
 	/* set map entity and brush numbering */
 	buildBrush.entityNum = mapEnt.mapEntityNum;
 	buildBrush.brushNum = mapPrimitiveNum;
+	for ( side_t& side : buildBrush.sides ) { /* editor mapping: only parsed sides exist yet */
+		side.mapEntityNum = buildBrush.entityNum;
+		side.mapPrimitiveNum = buildBrush.brushNum;
+	}
 
 	/* if there are mirrored planes, the entire brush is invalid */
 	if ( !RemoveDuplicateBrushPlanes( buildBrush ) ) {
@@ -1225,6 +1232,8 @@ static void AdjustBrushesForOrigin( entity_t& ent, const Vector3& offset ){
 
 			for( Vector3& v : side.winding )
 				v += offset;
+
+			side.mapOffset -= offset; /* editor mapping */
 		}
 
 		/* rebuild brush windings (ydnar: just offsetting the winding above should be fine) */

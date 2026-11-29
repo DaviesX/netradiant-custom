@@ -20,7 +20,8 @@ directory name is the `fs_game`) and the map name. It exits 0 only if every row 
 
 A missing engine, q3map2, pak, `.map`, `.cameras` file or allowlist, or a duplicate view name, stops the check before
 anything is compiled. Stale compile outputs in the mod (`maps/<map>.bsp`, `maps/<map>/lm_*`, the side file
-`maps/<map>/<map>.shsf`, `-shdumpl0` dumps `maps/<map>/<map>_l0_*.hdr`, ...) are deleted from the compile copy, never
+`maps/<map>/<map>.shsf`, `-shdumpl0` dumps `maps/<map>/<map>_l0_*.hdr`, the editor-only face-key file
+`maps/<map>.srfm` and editor mapping file `maps/<map>/<map>.shem`, ...) are deleted from the compile copy, never
 packed.
 It needs Python 3 with Pillow.
 
@@ -53,7 +54,8 @@ the other, and takes screenshots from them. A run takes about 25 seconds.
      check doesn't judge.
 
    A non-zero exit, `leaked` or `Unknown q3map_* directive` fails the row, and the offending lines are shown. So does a
-   light stage that leaves no side file. Lighting is never judged here; task A9 judges the lightmap against the editor
+   light stage that leaves no side file, or no editor mapping file `maps/<map>/<map>.shem` (written from the face keys
+   `-bsp` leaves in `maps/<map>.srfm`; the editor's lighting preview reads it, nothing ships it). Lighting is never judged here; task A9 judges the lightmap against the editor
    preview.
 2. **Pack.** `<mod>.pk3` gets only:
    - `maps/<map>.bsp` and any external lightmaps (`maps/<map>/lm_*`);
@@ -62,7 +64,7 @@ the other, and takes screenshots from them. A run takes about 25 seconds.
    - `scripts/*.shader` and `scripts/shaderlist.txt`;
    - images (`.tga`, `.jpg`, `.png`) under `textures/`.
 
-   Nothing else goes in: no `.map`, `.prt`, `.srf`, `*.import`, `.hdr` dumps or READMEs.
+   Nothing else goes in: no `.map`, `.prt`, `.srf`, `.srfm`, `.shem`, `*.import`, `.hdr` dumps or READMEs.
 3. **Run**, once per renderer, in another fresh basepath holding only the stock paks and the pk3, so no loose file in
    the source mod can hide a missing one. The generated `stockcheck.cfg` loads the map with `devmap`, then for each view
    in `maps/<map>.cameras` runs `setviewpos`, waits, prints `viewpos` and takes a screenshot. It quits after a final wait.

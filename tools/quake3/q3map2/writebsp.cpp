@@ -336,11 +336,17 @@ void EndBSPFile( bool do_write ){
 	UnparseEntities();
 
 	if ( do_write ) {
+		/* editor mapping: an earlier run's face keys and editor mapping describe the old bsp */
+		RemoveEditorMappingFiles( source );
+
 		/* write the surface extra file */
 		WriteSurfaceExtraFile( source );
 
 		/* write the bsp */
 		WriteBSPFile( StringStream( source, ".bsp" ) );
+
+		/* write the editor face keys (warns on failure) */
+		WriteEditorFaceKeyFile( source );
 	}
 }
 

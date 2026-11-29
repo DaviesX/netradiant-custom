@@ -560,6 +560,42 @@ static bool AddPatchToRawLightmap( int num, rawLightmap_t& lm ){
 
 
 /*
+   RawLightmapProjection()
+   the forward projection of a planar raw lightmap, as AddSurfaceToRawLightmap sets it up: a
+   point p has luxel coordinates s = dot( p - origin, vecs[ 0 ] ), t = dot( p - origin, vecs[ 1 ] ),
+   with luxel x's centre at s = x; vecs are the unit axes of lm.axisNum over lm.actualSampleSize.
+   p is in yDrawVerts space. (The stored lm.origin/lm.vecs are the inverse map and differ.)
+ */
+
+void RawLightmapProjection( const rawLightmap_t& lm, Vector3& origin, Vector3 vecs[2] ) {
+	origin = lm.minmax.mins;
+	vecs[0].set( 0 );
+	vecs[1].set( 0 );
+	const float sampleSize = lm.actualSampleSize;
+	if ( lm.axisNum == 2 ) {
+		vecs[0][0] = 1.0f / sampleSize;
+		vecs[1][1] = 1.0f / sampleSize;
+	}
+	else if ( lm.axisNum == 0 ) {
+		vecs[0][1] = 1.0f / sampleSize;
+		vecs[1][2] = 1.0f / sampleSize;
+	}
+	else {
+		vecs[0][0] = 1.0f / sampleSize;
+		vecs[1][2] = 1.0f / sampleSize;
+	}
+}
+
+
+
+/* test only (openspec change q3map2-editor-mapping): with the environment variable
+   Q3MAP2_TEST_NO_LM_MERGE set, every draw surface gets its own raw lightmap, so one brush face can
+   span several raw lightmaps whose luxel lattices don't align. It exists so the editor mapping's
+   resampling can be tested; it gives worse lightmaps (seams between surfaces of one plane) and is
+   not an option: never use it for a real compile. Read once in SetupSurfaceLightmaps. */
+static bool g_testNoLightmapMerge = false;
+
+/*
    AddSurfaceToRawLightmap()
    projects a lightmap for a surface
    based on AllocateLightmapForSurface()
@@ -580,6 +616,11 @@ static bool AddSurfaceToRawLightmap( int num, rawLightmap_t& lm ){
 	/* add the surface to the raw lightmap */
 	lightSurfaces[ numLightSurfaces++ ] = num;
 	lm.numLightSurfaces++;
+
+	/* test only: no merging (g_testNoLightmapMerge) */
+	if ( lm.numLightSurfaces > 1 && g_testNoLightmapMerge ) {
+		return false;
+	}
 
 	/* does this raw lightmap already have any surfaces? */
 	if ( lm.numLightSurfaces > 1 ) {
@@ -692,9 +733,6 @@ static bool AddSurfaceToRawLightmap( int num, rawLightmap_t& lm ){
 		lm.minmax = { mins, maxs };
 	}
 
-	/* set lightmap origin */
-	origin = lm.minmax.mins;
-
 	/* make absolute axis */
 	faxis[ 0 ] = std::fabs( lm.axis[ 0 ] );
 	faxis[ 1 ] = std::fabs( lm.axis[ 1 ] );
@@ -704,24 +742,18 @@ static bool AddSurfaceToRawLightmap( int num, rawLightmap_t& lm ){
 	if ( faxis[ 2 ] >= faxis[ 0 ] && faxis[ 2 ] >= faxis[ 1 ] ) {
 		axisNum = 2;
 		lm.w = size[ 0 ];
-		lm.h = size[ 1 ];
-		vecs[ 0 ][ 0 ] = 1.0f / sampleSize;
-		vecs[ 1 ][ 1 ] = 1.0f / sampleSize;
+		lm.h = size[1];
 	}
 	else if ( faxis[ 0 ] >= faxis[ 1 ] && faxis[ 0 ] >= faxis[ 2 ] ) {
 		axisNum = 0;
 		lm.w = size[ 1 ];
-		lm.h = size[ 2 ];
-		vecs[ 0 ][ 1 ] = 1.0f / sampleSize;
-		vecs[ 1 ][ 2 ] = 1.0f / sampleSize;
+		lm.h = size[2];
 	}
 	else
 	{
 		axisNum = 1;
 		lm.w = size[ 0 ];
-		lm.h = size[ 2 ];
-		vecs[ 0 ][ 0 ] = 1.0f / sampleSize;
-		vecs[ 1 ][ 2 ] = 1.0f / sampleSize;
+		lm.h = size[2];
 	}
 
 	/* check for bogus axis */
@@ -733,6 +765,9 @@ static bool AddSurfaceToRawLightmap( int num, rawLightmap_t& lm ){
 
 	/* store the axis number in the lightmap */
 	lm.axisNum = axisNum;
+
+	/* the forward projection (origin = lm.minmax.mins, axes over the actual sample size) */
+	RawLightmapProjection( lm, origin, vecs );
 
 	/* walk the list of surfaces on this raw lightmap */
 	for ( int n = 0; n < lm.numLightSurfaces; ++n )
@@ -934,6 +969,12 @@ void SetupSurfaceLightmaps(){
 
 	/* note it */
 	Sys_FPrintf( SYS_VRB, "--- SetupSurfaceLightmaps ---\n" );
+
+	/* test only: see g_testNoLightmapMerge */
+	g_testNoLightmapMerge = getenv( "Q3MAP2_TEST_NO_LM_MERGE" ) != nullptr;
+	if ( g_testNoLightmapMerge ) {
+		Sys_Warning( "Q3MAP2_TEST_NO_LM_MERGE is set: raw lightmaps are not merged (a test switch; the lightmaps get seams, never ship them)\n" );
+	}
 
 	/* determine supersample amount */
 	value_maximize( superSample, 1 );
