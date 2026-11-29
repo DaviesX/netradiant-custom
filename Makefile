@@ -586,6 +586,7 @@ $(INSTALLDIR)/q3map2.$(EXE): \
 	tools/quake3/q3map2/convert_map.o \
 	tools/quake3/q3map2/convert_obj.o \
 	tools/quake3/q3map2/decals.o \
+	tools/quake3/q3map2/editor_mapping.o \
 	tools/quake3/q3map2/exportents.o \
 	tools/quake3/q3map2/facebsp.o \
 	tools/quake3/q3map2/fog.o \
@@ -704,6 +705,18 @@ libs/fogvolume_test.$(EXE): \
 .PHONY: test-fog-volume
 test-fog-volume: libs/fogvolume_test.$(EXE)
 	./libs/fogvolume_test.$(EXE)
+
+# The SH editor mapping formats (libs/sheditormap.h, header-only), run by
+# `make test-sh-editor-map`. The test links q3map2_extension.o only to check
+# the binary16 codec's bits against the side file's. Kept out of $(INSTALLDIR).
+libs/sheditormap_test.$(EXE): CPPFLAGS_EXTRA := -Ilibs
+libs/sheditormap_test.$(EXE): \
+	libs/sheditormap_test.o \
+	tools/quake3/q3map2/q3map2_extension.o \
+
+.PHONY: test-sh-editor-map
+test-sh-editor-map: libs/sheditormap_test.$(EXE)
+	./libs/sheditormap_test.$(EXE)
 
 libmathlib.$(A): CPPFLAGS_EXTRA := -Ilibs
 libmathlib.$(A): \

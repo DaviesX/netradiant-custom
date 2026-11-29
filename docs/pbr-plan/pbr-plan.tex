@@ -1251,7 +1251,7 @@ bake, bounced sky light only in the indirect bake. Sky surfaces still never cast
   the three Town builds and the stock check use it. \texttt{-shnofull} skips the full bake: the lightmap
   pages and vertex colours get the neutral byte 64 (a multiplier of 1.0 on \texttt{opengl1}), and
   the grid gets neutral ambient (63) with no directed light. \texttt{-shnoindirect} skips the indirect
-  bake and writes no side file. Both together bake nothing. Two bakes cost about twice one.
+  bake and writes no side file and no editor mapping file. Both together bake nothing. Two bakes cost about twice one.
 \item \textbf{Side file.} Written to \texttt{maps/<name>/}, inside the level's single pk3, through
   the q3map2 extension's writer (4.2 item~4). It always holds the indirect bake: the luxel pages
   (side-file page $i$ is BSP lightmap page $i$; skipped luxels are filled before writing), the hull
@@ -1261,6 +1261,15 @@ bake, bounced sky light only in the indirect bake. Sky surfaces still never cast
   that escape over the whole sphere, since a probe has no normal. A probe left in solid after
   q3map2's nudge, or with a non-finite result, is invalid, with zero coefficients and visibility. Never \texttt{lm\_*.hdr}, which stock rend2 would
   load. The irradiance-to-byte encoding is chosen here (§\ref{sec:units}).
+\item \textbf{Editor mapping} (B14, \texttt{q3map2-editor-mapping}). Two editor-only outputs, never
+  packed: \texttt{-bsp} writes \texttt{maps/<name>.srfm}, each draw-surface triangle's source brush
+  face keyed in editor numbering (entity, primitive with patches counted, face in \texttt{.map}
+  order), with the face's written shader, plane and model-to-map offset and FNV-1a hashes of the
+  \texttt{.map} and the BSP geometry; the indirect bake then writes \texttt{maps/<name>/<name>.shem}
+  beside the side file, per keyed face rows from \texttt{.map} position to texels and a texture of
+  L0--L2 RGB SH and sky visibility with a mask, exact copies of the side file's luxels when the face
+  lies in one raw lightmap. A missing or stale \texttt{.srfm} only warns. The editor preview reads the
+  \texttt{.shem} (A15); the formats are in \texttt{libs/sheditormap.h}.
 \item \textbf{Anti-aliasing.} From \texttt{-super N}: raw lightmaps are mapped at $N\times$
   resolution, each super-luxel is baked as a point, and \texttt{StoreSurfaceLightmaps} averages
   them; SH coefficients are linear, so the side data averages the same way. \texttt{-samples}'
@@ -1791,6 +1800,9 @@ Item & Depends on & Note \\
 2.x Sky drawing in the editor (A14) & A13 & Not scheduled: the preview's cloud layer samples the sky
   face's UVs; stock draws the sky by view direction (\texttt{tr\_sky}'s cloud dome). Appearance
   only; the model is recorded for C3a. \\
+2.x Indirect light in the editor (A15) & B14 & The preview loads the \texttt{.shem} per brush face by
+  key and shades it with \texttt{sh-renderer}'s indirect formulation (SH plus sky irradiance times
+  baked visibility); the SH grid lights unmatched faces, patches and models. \\
 3.1 sh-renderer cleanup (C0) & --- & Dropped: the glTF loader stays beside the Q3 loader, in its
   own CMake target. \\
 3.1 Module bring-up (C1) & --- & Not additive, so it goes first: \texttt{ri.*}, the
@@ -1818,6 +1830,9 @@ Baked sky (B12) & B11, A12 & The sky shader's environment in both bakes; done
   (\texttt{q3map2-sky-environment}). \\
 Grid sky visibility (B13) & 4.3 & Side file v3, one \texttt{float32} sky visibility per probe; done
   (\texttt{q3map2-sh-grid-visibility}). \\
+Editor mapping (B14) & 4.3, B13 & \texttt{-bsp} face keys (\texttt{.srfm}) and the
+  \texttt{-shbake} editor mapping (\texttt{.shem}), editor-only, never packed; BSP and side file
+  unchanged (\texttt{q3map2-editor-mapping}). \\
 4.4 SH at runtime (C6) & C4b, C3a & Indirect only: luxel SH on surfaces, the SH grid on dynamic
   models and vertex-lit surfaces; sky SH from the sky shader times baked visibility. \\
 4.5 LTC area lights (C7) & 4.4, 2.2 step 6 & Runtime direct light from attached lights, with the

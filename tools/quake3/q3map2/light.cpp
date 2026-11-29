@@ -1973,6 +1973,8 @@ static void LightWorld( bool fastAllocate, bool bounceStore ){
 		/* the side file, from the indirect bake, at the BSP's page layout (design decision 12) */
 		if ( ShBakeKeepsSH() ) {
 			ShWriteSideFile();
+			/* the editor mapping, from the same luxels and the -bsp face keys (warns on failure) */
+			WriteEditorMappingFile();
 		}
 
 		UnparseEntities();

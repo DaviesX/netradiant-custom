@@ -742,6 +742,15 @@ struct side_t
 
 	bool bevel;                             /* don't ever use for bsp splitting, and don't bother making windings for it */
 	bool culled;                            /* ydnar: face culling */
+
+	/* editor mapping (libs/sheditormap.h): the face key in editor numbering, set
+	   by ParseRawBrush/ParseBrush; -1 for sides q3map2 adds (bevels) and for the
+	   flipped fog copy, which carry no key */
+	int mapEntityNum = -1;    /* the owning brush's entity number */
+	int mapPrimitiveNum = -1; /* the owning brush's primitive number */
+	int mapSideNum = -1;      /* the face's position among the brush's faces as written */
+	String64 mapShader;       /* the shader as written on the face, with "textures/" */
+	Vector3 mapOffset{ 0 };   /* model-to-map translation: .map position = model position + mapOffset */
 };
 
 
@@ -1013,10 +1022,15 @@ struct mapDrawSurface_t : public mapDrawSurface_t_params
 			sideRefs.push_back( side );
 	}
 
+	/* editor mapping: per triangle (indexes 3k..3k+2), the brush side it came from
+	   or nullptr; filled for brush faces only, empty on clones (libs/sheditormap.h) */
+	std::vector<const side_t*> triangleSides;
+
 	void clearData(){
 		verts = DrawVerts(); // deallocate
 		indexes = DrawIndexes(); // deallocate
 		sideRefs = decltype( sideRefs )(); // deallocate
+		triangleSides = decltype( triangleSides )(); // deallocate
 	}
 };
 
@@ -1854,6 +1868,15 @@ void                        SetDefaultSampleSize( int sampleSize );
 void                        SetDefaultAmbientColor( const Vector3& color );
 void                        SetSurfaceExtra( const mapDrawSurface_t& ds );
 void                        WriteSurfaceExtraFile( const char *path );
+
+/* editor_mapping.cpp */
+void EditorMappingSetSource( const char* path, bool region );
+void EditorMappingAddSurface( const mapDrawSurface_t& ds );
+void RemoveEditorMappingFiles( const char* path );
+void WriteEditorFaceKeyFile( const char* path );
+std::string EditorFaceKeyPath( const char* path );
+std::string EditorMappingPath( const char* path );
+void WriteEditorMappingFile();
 void                        LoadSurfaceExtraFile( const char *path );
 
 
@@ -1926,6 +1949,7 @@ int                         ImportLightmapsMain( Args& args );
 void                        SetupSurfaceLightmaps();
 void                        StitchSurfaceLightmaps();
 void                        StoreSurfaceLightmaps( bool fastAllocate, bool storeForReal );
+void RawLightmapProjection( const rawLightmap_t& lm, Vector3& origin, Vector3 vecs[2] );
 
 
 /* exportents.c */

@@ -19,6 +19,8 @@
 /content/*/maps/lm_*
 /content/*/maps/*/lm_*
 /content/*/maps/*/*.shsf
+/content/*/maps/*.srfm
+/content/*/maps/*/*.shem
 # stock check output
 /stockcheck-out/
 /tools/quake3/q3map2/q3map2_extension_test.*
@@ -31,6 +33,8 @@
 !/libs/skylight_test.cpp
 /libs/fogvolume_test.*
 !/libs/fogvolume_test.cpp
+/libs/sheditormap_test.*
+!/libs/sheditormap_test.cpp
 /tools/quake3/q3map2/light_sh.stamp
 # python bytecode of the stock check (imported by its tests)
 /tools/stockcheck/__pycache__/

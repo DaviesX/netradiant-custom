@@ -900,6 +900,9 @@ int BSPMain( Args& args ){
 	/* load shaders */
 	LoadShaderInfo();
 
+	/* editor mapping: the map hash covers the file this run compiles */
+	EditorMappingSetSource( !strEmpty( tempSource ) ? tempSource : mapFileName.c_str(), path_extension_is( fileName, "reg" ) );
+
 	/* load original file from temp spot in case it was renamed by the editor on the way in */
 	if ( !strEmpty( tempSource ) ) {
 		LoadMapFile( tempSource, false, g_autocaulk );

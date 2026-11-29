@@ -879,13 +879,13 @@ defaults (41939 points); "Quality presets" above gives the times of the three To
 |---|---|
 | `-shbake` | run both bakes; needs q3map2 built with `SH_BAKER=1` |
 | `-shnofull` | skip the full bake: lightmap luxels and vertex colours get the neutral byte 64, the grid neutral ambient 63 63 63 with no directed light |
-| `-shnoindirect` | skip the indirect bake: no side file |
+| `-shnoindirect` | skip the indirect bake: no side file and no editor mapping file |
 | `-shsamples N` | rays per point, exactly (default 128): q3map2 turns off sh-baker's adaptive stop |
 | `-shbounces N` | maximum path depth (default 5) |
 | `-shdumpl0` | also write each side-file page's L0 as `maps/<name>/<name>_l0_<page>.hdr`, for inspection; never packed |
 
 `-shnofull` and `-shnoindirect` may both be given; then nothing is baked. Every `-shbake` run first deletes an earlier
-run's side file and dumps, so none is left next to a BSP whose pages it doesn't match. `-super N`, `-samplesize`,
+run's side file, dumps and editor mapping file, so none is left next to a BSP whose pages it doesn't match. `-super N`, `-samplesize`,
 `-nogrid`, `-novertex`, `-threads` and the other layout options keep their meaning, but `-threads` limits only
 q3map2's own stages: sh-baker's bakes use every core. The output doesn't depend on the thread count. `-deluxe`, `-external`, a page
 size other than 128 (`-lightmapsize`, `q3map_lightmapSize`), `-trisoup`, `-bounce`, `-approx`, `-fill`, `-nolm` and the
@@ -943,6 +943,65 @@ reproduced; saturated colours drift in the highlights. The neutral bytes of `-sh
 vertex colours (a multiplier of 1.0 on opengl1) and ambient 63 63 63, directed 0 for the grid (64 would trigger the
 engine's rescale, below). The grid bytes are fitted to the full bake's grid SH as ambient plus one directional light;
 the engine rules and constants they are solved against follow.
+
+## Editor mapping
+
+The editor's brush faces aren't the BSP's draw surfaces: `-meta` merges and splits them, and neither the BSP nor the
+side file records which face a luxel belongs to. So q3map2 writes two editor-only files that give the indirect bake's
+SH and sky visibility per brush face, keyed in the editor's own numbering. The editor's lighting preview reads the
+second (task A15); neither is ever packed, and the BSP and side file are byte-identical with or without them. The
+formats, readers and writers are in the header-only `libs/sheditormap.h` (`make test-sh-editor-map`).
+
+| File | Written by | Holds |
+|---|---|---|
+| `maps/<name>.srfm` (face keys) | `-bsp` | for every triangle of every BSP draw surface, the brush face it came from (or none), and per face its shader as written and its plane |
+| `maps/<name>/<name>.shem` (editor mapping) | `-light -shbake`, after the side file | per brush face with lightmapped triangles: its key, shader and plane, a world-to-texel map and a small texture of L0–L2 RGB SH, sky visibility and a coverage mask |
+
+**The key** is (entity, primitive, face), counted from 0 in `.map` file order: the entity number (worldspawn is 0),
+the primitive number within the entity, brushes and patches alike as Find Brush counts them, and the face's position
+among the brush's faces as written. A `func_group`'s brushes keep the `func_group`'s entity number. Faces q3map2 drops
+(a repeated plane) leave a gap, bevels get no key, and patches, models, decals, fog back sides and `_skybox` copies
+carry none. The editor writes only a brush's contributing faces, so a saved map's face order is the editor's; brushes
+inside point entities are numbered by q3map2 but discarded by the editor, so a generated map must keep them out.
+
+**Coordinates.** Planes and texel maps take `.map` coordinates, the position the editor draws, for brush entities too:
+q3map2 undoes every shift `-bsp` applied to a brush and the entity's BSP `origin` key, so the editor needs no origin
+arithmetic. The face-key file stores minus that shift per face as the model-to-map offset: a brush entity's origin-brush
+centre (0 0 0 without one), or minus a `func_group`'s `origin` key, since `-bsp` moves a `func_group`'s brushes by
+that key when it merges them into worldspawn. A point p on a face maps to texel coordinates u = rowU · (p, 1), v = rowV · (p, 1);
+texel (i, j) covers [i, i+1) × [j, j+1). The texel size is the luxel size of the face's lightmap.
+
+**Staleness.** Both files carry the FNV-1a 64 hash of the compiled `.map` (or `.reg`, with flag bit 0 set) and a hash
+of the BSP's draw-surface geometry. `-bsp` deletes both old files before writing the new face keys; `-light -shbake`
+checks the face-key file's surface and triangle counts and geometry hash against the BSP it loaded, and on a missing or
+mismatched file warns once and writes no editor mapping, never failing the compile. An editor that hashes its saved
+map and gets the same value knows every key is exact; otherwise it must check each face's plane and shader, and falls
+back to the SH grid.
+
+**Values.** Each face's texture is its lightmap's luxel lattice, the smallest rectangle of covered texels (a texel
+square overlapping a lightmapped triangle) plus a one-texel border. When all of a face's triangles lie in one raw
+lightmap, which is every face q3map2 builds from one brush face of one entity, since it merges all of a plane's
+surfaces into one raw lightmap, its covered texels are exact copies of the side file's luxels, bit for bit. A face in
+several raw lightmaps (which stock q3map2 doesn't produce; the environment variable `Q3MAP2_TEST_NO_LM_MERGE` turns
+merging off to test this path, at the cost of seams, so never ship its output) takes the lattice of the one holding
+most of its area and resamples the rest bilinearly from each triangle's own lightmap, never from a neighbouring chart
+on the page. Mask
+1 marks texels holding a baked value; border texels (mask 0) hold the mean of their mask-1 neighbours, so a bilinear
+fetch doesn't darken edges. Values are binary16, as in the side file.
+
+**Faces left out:** faces with a triangle in a nonplanar raw lightmap, autosprite faces, faces whose texture would
+exceed 4096 texels on a side and faces no texel overlaps; the summary line counts each of these, and written plus
+counted faces equal the keyed faces with a lightmapped triangle. Faces with no lightmapped triangle (vertex-lit,
+`nodraw`) are not listed or counted. The editor lights them from the SH grid.
+
+On the town, the light stage prints
+
+```
+Editor mapping: 575 faces written (575 exact copies), left out 0 nonplanar, 0 autosprite, 0 oversize, 0 uncovered; 42549 texels, 2469285 bytes
+```
+
+and the face-key file holds 579 faces and 37 KB (1412 of the 2130 triangles keyed; the rest are patches, models and
+unlit surfaces). The editor mapping file is 2.5 MB beside the 3.4 MB side file.
 
 ## How the stock renderers read the baked bytes
 

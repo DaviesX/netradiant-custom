@@ -55,6 +55,7 @@ struct metaTriangle_t
 {
 	shaderInfo_t        *si; // only null when triangle has already been merged
 	const side_t        *side; // can be nullptr
+	const side_t* keySide = nullptr; // editor mapping: the brush face side, for triangles of Face surfaces only
 	int entityNum, surfaceNum, planeNum, fogNum, sampleSize, castShadows, recvShadows;
 	float shadeAngleDegrees;
 	Vector3 ambientColor;
@@ -306,6 +307,7 @@ static void SurfaceToMetaTriangles( mapDrawSurface_t& ds ){
 			metaTriangle_t src;
 			src.si                = ds.shaderInfo;
 			src.side = ( ds.sideRefs.empty()? nullptr : ds.sideRefs.front() );
+			src.keySide = ( ds.type == ESurfaceType::Face ) ? src.side : nullptr;
 			src.entityNum         = ds.entityNum;
 			src.surfaceNum        = ds.surfaceNum;
 			src.planeNum          = ds.planeNum;
@@ -1420,6 +1422,9 @@ static int AddMetaTriangleToSurface( mapDrawSurface_t& ds, const metaTriangle_t&
 
 		/* add a side reference */
 		ds.addSideRef( tri.side );
+
+		/* editor mapping: the triangle's brush face, parallel to the indexes */
+		ds.triangleSides.push_back( tri.keySide );
 
 		for( const int id : { ai, bi, ci } ){
 			if( id >= numVerts_original )

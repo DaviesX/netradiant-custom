@@ -1424,6 +1424,7 @@ void ClipSidesIntoTree( entity_t& e, const tree_t& tree ){
 				side_t& newSide = *new side_t( side );
 				newSide.visibleHull = ReverseWinding( w );
 				newSide.planenum ^= 1;
+				newSide.mapSideNum = -1; /* editor mapping: fog back sides carry no key */
 
 				/* save this winding as a visible surface */
 				DrawSurfaceForSide( e, b, newSide, newSide.visibleHull ); // references new side by sideref, leak!
@@ -2197,6 +2198,9 @@ static void OptimizeTriangleSurface( mapDrawSurface_t& ds ){
 
 	/* create index scratch pad */
 	DrawIndexes indexes = ds.indexes;
+	/* editor mapping: the triangle sides follow their triangles */
+	const bool permuteSides = ds.triangleSides.size() * 3 == ds.indexes.size();
+	const std::vector<const side_t*> sides = permuteSides ? ds.triangleSides : std::vector<const side_t*>();
 
 	/* setup */
 	std::copy_n( indexes.cbegin(), std::min( size_t( VERTEX_CACHE_SIZE + 1 ), ds.indexes.size() ), vertexCache );
@@ -2271,6 +2275,9 @@ static void OptimizeTriangleSurface( mapDrawSurface_t& ds ){
 			*( i + 0 ) = indexes[ best + 0 ];
 			*( i + 1 ) = indexes[ best + 1 ];
 			*( i + 2 ) = indexes[ best + 2 ];
+			if ( permuteSides ) {
+				ds.triangleSides[( i - ds.indexes.begin() ) / 3] = sides[best / 3];
+			}
 
 			/* clear from input pool */
 			indexes[ best + 0 ] = -1;
@@ -2415,6 +2422,9 @@ static void EmitFaceSurface( mapDrawSurface_t& ds ){
 	else{
 		StripFaceSurface( ds );
 	}
+	/* editor mapping: every triangle of a brush face surface comes from its one side */
+	ds.triangleSides.assign( ds.indexes.size() / 3,
+	                         ( ds.type == ESurfaceType::Face && !ds.sideRefs.empty() ) ? ds.sideRefs.front() : nullptr );
 	EmitTriangleSurface( ds );
 }
 
@@ -3049,6 +3059,7 @@ void FilterDrawsurfsIntoTree( entity_t& e, tree_t& tree ){
 
 			/* emit extra surface data */
 			SetSurfaceExtra( ds );
+			EditorMappingAddSurface( ds );
 			//%	Sys_FPrintf( SYS_VRB, "%d verts %d indexes\n", ds->numVerts, ds->numIndexes );
 
 			/* one last sanity check */

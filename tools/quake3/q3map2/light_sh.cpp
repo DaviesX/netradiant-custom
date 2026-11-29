@@ -1255,13 +1255,17 @@ static auto ShL0DumpPath( int page ){
 	return StringStream( ShSideFileDir(), '/', PathFilename( source ), "_l0_", number, ".hdr" );
 }
 
-/* an earlier run's side file and L0 dumps, removed before the bakes, so every run leaves only
+/* an earlier run's side file, L0 dumps and editor mapping file, removed before the bakes, so every run leaves only
    its own outputs: none under -shnoindirect, and no extra dumps past this run's pages */
 static void ShRemoveStaleSideFile(){
 	const auto path = StringStream( ShSideFileDir(), '/', PathFilename( source ), ".shsf" );
 	int removed = remove( path.c_str() ) == 0? 1 : 0;
 	for ( int page = 0; remove( ShL0DumpPath( page ).c_str() ) == 0; ++page )
 		++removed;
+	/* and the editor mapping file, which -shnoindirect leaves unwritten */
+	if ( remove( EditorMappingPath( source ).c_str() ) == 0 ) {
+		++removed;
+	}
 	if ( removed != 0 ) {
 		Sys_Printf( "Removed %d side-file outputs of an earlier run\n", removed );
 	}
